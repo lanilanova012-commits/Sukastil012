@@ -552,7 +552,7 @@ export function getOutfitPromptSummary(active: ActiveOutfit): string {
 /**
  * Helper function to match item tags against specific character fetish strings.
  */
-function matchesFetish(itemTags: string[], fetish: string): boolean {
+export function matchesFetish(itemTags: string[], fetish: string): boolean {
   const f = fetish.toLowerCase();
   
   // "Красивое бельё" (Max)
@@ -685,4 +685,113 @@ export function isMeaningfulOutfitChange(
   }
 
   return false;
+}
+
+export interface OutfitRiskFlags {
+  noUnderwearUnderOuter: boolean;
+  highExposureInPublic: boolean;
+  fetishMatchPresent: boolean;
+}
+
+export function calculateOutfitRiskFlags(
+  active: ActiveOutfit,
+  locationId?: string,
+  character?: any
+): OutfitRiskFlags {
+  const hasTorsoOuter = !!active.torso_outerwear;
+  const hasTorsoUnder = !!active.torso_underwear;
+  const hasLowerOuter = !!active.lower_outerwear;
+  const hasLowerUnder = !!active.lower_underwear;
+
+  const noUnderwearUnderOuter = (hasTorsoOuter && !hasTorsoUnder) || (hasLowerOuter && !hasLowerUnder);
+
+  const exposures = calculateExposure(active);
+  const isPublic = locationId && !["apartment", "garage"].includes(locationId);
+  const highExposureInPublic = !!(isPublic && exposures.overall > 50);
+
+  let fetishMatchPresent = false;
+  if (character && character.fetishes && character.fetishes.length > 0) {
+    const tags: string[] = [];
+    if (active.torso_outerwear) tags.push(...(active.torso_outerwear.item_tags || []));
+    if (active.torso_underwear) tags.push(...(active.torso_underwear.item_tags || []));
+    if (active.lower_outerwear) tags.push(...(active.lower_outerwear.item_tags || []));
+    if (active.lower_underwear) tags.push(...(active.lower_underwear.item_tags || []));
+    if (active.accessories) {
+      active.accessories.forEach(acc => tags.push(...(acc.item_tags || [])));
+    }
+
+    for (const fetish of character.fetishes) {
+      if (matchesFetish(tags, fetish)) {
+        fetishMatchPresent = true;
+        break;
+      }
+    }
+  }
+
+  return {
+    noUnderwearUnderOuter,
+    highExposureInPublic,
+    fetishMatchPresent
+  };
+}
+
+export function calculateRiskOutcomeProbability(corruption: number, currentShame: number): number {
+  const base = 50;
+  const delta = corruption - currentShame;
+  const prob = base + delta * 0.45;
+  return Math.max(5, Math.min(95, Math.round(prob)));
+}
+
+export interface RiskOutcomeResult {
+  isPositive: boolean;
+  baseShameDelta: number;
+  corruptionDelta: number;
+  text: string;
+}
+
+export function rollRiskOutcome(
+  corruption: number,
+  currentShame: number,
+  flags: OutfitRiskFlags
+): RiskOutcomeResult {
+  const prob = calculateRiskOutcomeProbability(corruption, currentShame);
+  const roll = Math.random() * 100;
+  const isPositive = roll < prob;
+
+  let baseShameDelta = 0;
+  let corruptionDelta = 0;
+  let text = "";
+
+  if (isPositive) {
+    baseShameDelta = -2;
+    corruptionDelta = 3;
+    if (flags.noUnderwearUnderOuter) {
+      text = "Осознание того, что под твоей верхней одеждой нет белья, сначала заставляет сердце биться чаще, но затем сменяется чувством превосходства и уверенности. Твоя раскрепощенность растет!";
+    } else if (flags.highExposureInPublic) {
+      text = "Твой чрезвычайно открытый наряд привлекает взгляды в публичном месте. Вместо стыда ты чувствуешь укол сладкого триумфа и собственной привлекательности.";
+    } else if (flags.fetishMatchPresent) {
+      text = "Собеседник замечает пикантную деталь твоего образа, идеально совпадающую с его тайными фантазиями. Его восхищенный взгляд заставляет твое стеснение таять!";
+    } else {
+      text = "Тебе удается преодолеть смущение! Это вызывает прилив уверенности и легкое возбуждение, делая тебя более раскрепощенной.";
+    }
+  } else {
+    baseShameDelta = 3;
+    corruptionDelta = -1;
+    if (flags.noUnderwearUnderOuter) {
+      text = "Тебе кажется, что все вокруг знают о твоем секрете — отсутствии белья под одеждой. Каждое дуновение ветра или взгляд прохожего заставляют тебя съеживаться от стыда.";
+    } else if (flags.highExposureInPublic) {
+      text = "Внезапно ты чувствуешь себя слишком голой и незащищенной посреди публичного места. Осуждающие взгляды ранят твое самолюбие, поднимая уровень стеснения.";
+    } else if (flags.fetishMatchPresent) {
+      text = "Слишком явный акцент на фетишах собеседника заставляет тебя почувствовать себя неловко, словно тебя раскусили. Волна стыда накатывает на тебя.";
+    } else {
+      text = "Внезапная волна стыда накрывает тебя. Ты чувствуешь себя уязвимой и обещаешь себе быть скромнее.";
+    }
+  }
+
+  return {
+    isPositive,
+    baseShameDelta,
+    corruptionDelta,
+    text
+  };
 }

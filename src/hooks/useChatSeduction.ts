@@ -51,19 +51,6 @@ export function useChatSeduction(
       setSeductionIsFinished(data.isFinished || false);
 
       updateCharacterMetrics(char.id, data);
-
-      if (setUserProfile && userProfile && userProfile.wardrobe) {
-        setUserProfile(prev => {
-          if (!prev || !prev.wardrobe) return prev;
-          return {
-            ...prev,
-            wardrobe: {
-              ...prev.wardrobe,
-              lastEvaluatedActive: prev.wardrobe.active
-            }
-          };
-        });
-      }
     } catch (e) {
       console.error("Error starting seduction:", e);
       const modelStep = {
@@ -117,19 +104,6 @@ export function useChatSeduction(
       setSeductionIsFinished(data.isFinished || false);
 
       updateCharacterMetrics(activeSeductionChar.id, data);
-
-      if (setUserProfile && userProfile && userProfile.wardrobe) {
-        setUserProfile(prev => {
-          if (!prev || !prev.wardrobe) return prev;
-          return {
-            ...prev,
-            wardrobe: {
-              ...prev.wardrobe,
-              lastEvaluatedActive: prev.wardrobe.active
-            }
-          };
-        });
-      }
 
       setActiveSeductionChar((prev) => {
         if (!prev) return null;

@@ -47,19 +47,6 @@ export function useCharacterThoughts(
         });
 
         setCharThoughts((prev) => ({ ...prev, [charId]: data }));
-
-        if (setUserProfile && userProfile && userProfile.wardrobe) {
-          setUserProfile(prev => {
-            if (!prev || !prev.wardrobe) return prev;
-            return {
-              ...prev,
-              wardrobe: {
-                ...prev.wardrobe,
-                lastEvaluatedActive: prev.wardrobe.active
-              }
-            };
-          });
-        }
       } catch (err: any) {
         console.warn("Thoughts fetch handled with error/fallback:", err?.message || err);
         setThoughtsError(err.message || String(err));

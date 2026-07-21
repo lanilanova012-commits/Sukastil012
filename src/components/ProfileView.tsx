@@ -24,8 +24,8 @@ import {
   Home,
   Wrench
 } from "lucide-react";
-import { UserProfile, HeroineWardrobeState, ClothingItem } from "../types";
-import { calculateExposure, getInitialWardrobeState, calculateCurrentShame, canWearItemOrState, DEFAULT_CLOTHING_ITEMS } from "../utils/wardrobe";
+import { UserProfile, HeroineWardrobeState, ClothingItem, Character, Message, StoryLog } from "../types";
+import { calculateExposure, getInitialWardrobeState, calculateCurrentShame, canWearItemOrState, DEFAULT_CLOTHING_ITEMS, isMeaningfulOutfitChange, calculateOutfitRiskFlags, rollRiskOutcome, getOutfitPromptSummary } from "../utils/wardrobe";
 import { LOCATIONS, LocationDetails } from "../utils/locations";
 
 interface ProfileViewProps {
@@ -39,6 +39,9 @@ interface ProfileViewProps {
   currentLocation?: string;
   gameClock?: number;
   setGameClock?: (newClock: number) => void;
+  characters?: Character[];
+  aiMode?: string;
+  storyLog?: StoryLog | null;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
@@ -51,7 +54,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onUpdateWardrobe,
   currentLocation,
   gameClock,
-  setGameClock
+  setGameClock,
+  characters,
+  aiMode,
+  storyLog
 }) => {
   if (!userProfile) return null;
 
@@ -77,6 +83,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   // Custom UI notification banner
   const [feedback, setFeedback] = useState<{ text: string; type: "success" | "error" } | null>(null);
 
+  const [reactionText, setReactionText] = useState<string>("");
+  const [isReactionLoading, setIsReactionLoading] = useState<boolean>(false);
+  const [isTeasing, setIsTeasing] = useState<boolean>(false);
+
   // Sync selected location with real location when it changes
   useEffect(() => {
     if (currentLocation) {
@@ -93,6 +103,177 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   }, [feedback]);
 
   const exposures = calculateExposure(active);
+
+  const handleShowOutfit = async () => {
+    if (selectedCharacter === "none") return;
+    
+    // Find the character object
+    const charObj = characters?.find(c => c.id === selectedCharacter);
+    if (!charObj) return;
+
+    setIsReactionLoading(true);
+    setReactionText("");
+
+    try {
+      // 1. Calculate isMeaningful
+      const isMeaningful = isMeaningfulOutfitChange(wardrobe.lastEvaluatedActive, active, charObj, selectedLocation);
+
+      if (!isMeaningful) {
+        // Return local placeholder
+        let placeholder = "";
+        switch (selectedCharacter) {
+          case "max":
+            placeholder = "Ты отлично выглядишь, любимая! Но ты ведь и так в этом ходила. Переоденься во что-нибудь другое, если хочешь меня удивить.";
+            break;
+          case "masha":
+            placeholder = "Ой, да ладно тебе, ты же в том же самом! Давай колись, что нового у тебя?";
+            break;
+          case "artem":
+            placeholder = "Хм, ты выглядишь прекрасно, как и всегда. Но, по-моему, ты ничего не меняла в своём наряде... Рад тебя видеть!";
+            break;
+          case "sergey":
+            placeholder = "Вы прекрасно выглядите, коллега. Но, кажется, мы уже обсуждали ваш стиль сегодня. Вернемся к отчётам?";
+            break;
+          case "tolya":
+            placeholder = "Да-да, хорошо выглядишь, скромно... (Дядя Толя хмурится, не заметив никаких изменений)";
+            break;
+          default:
+            placeholder = "Выглядишь хорошо, но, кажется, изменений в твоём образе совсем нет.";
+        }
+        
+        // Emulate a small delay
+        await new Promise(resolve => setTimeout(resolve, 800));
+        setReactionText(placeholder);
+        setIsReactionLoading(false);
+        return;
+      }
+
+      // 2. Meaningful outfit change -> call Gemini!
+      const simulatedMessages: Message[] = [
+        {
+          id: `show-outfit-${Date.now()}`,
+          role: "user",
+          content: `*Я кручусь перед тобой, демонстрируя свой новый наряд и ожидая твоей реакции. Оцени мой образ!*`,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        }
+      ];
+
+      // Call API
+      const { api } = await import("../api/client");
+      const data = await api.sendChatMessage({
+        character: charObj,
+        messages: simulatedMessages,
+        sharedFacts: [],
+        isVoice: false,
+        isCall: false,
+        isLive: true,
+        attachedImage: null,
+        userProfile: {
+          ...userProfile,
+          wardrobe: {
+            ...wardrobe,
+            active
+          }
+        },
+        aiMode: aiMode || "standard",
+        storyLog: storyLog || null
+      });
+
+      setReactionText(data.reply || "*(Персонаж с интересом оглядывает твою одежду, но ничего не говорит...)*");
+
+      // Update lastEvaluatedActive on success!
+      onUpdateWardrobe({
+        ...wardrobe,
+        lastEvaluatedActive: active
+      });
+
+    } catch (e: any) {
+      console.error("Failed to show outfit:", e);
+      setReactionText("*(Собеседник растерянно смотрит на тебя, пытаясь подобрать слова...)*");
+    } finally {
+      setIsReactionLoading(false);
+    }
+  };
+
+  const handleTeaseCharacter = async () => {
+    if (selectedCharacter === "none") return;
+
+    const charObj = characters?.find(c => c.id === selectedCharacter);
+    if (!charObj) return;
+
+    setIsReactionLoading(true);
+    setIsTeasing(true);
+    setReactionText("");
+
+    try {
+      // 1. Calculate Risk flags
+      const flags = calculateOutfitRiskFlags(active, selectedLocation, charObj);
+      const hasAnyRisk = flags.noUnderwearUnderOuter || flags.highExposureInPublic || flags.fetishMatchPresent;
+
+      // 2. Roll risk outcome if there are active risk flags
+      let riskResultText = "";
+      let updatedCorruption = corruption;
+      let updatedBaseShame = baseShame;
+
+      if (hasAnyRisk) {
+        const outcome = rollRiskOutcome(corruption, currentShame, flags);
+        updatedCorruption = Math.max(0, Math.min(100, corruption + outcome.corruptionDelta));
+        updatedBaseShame = Math.max(0, Math.min(100, baseShame + outcome.baseShameDelta));
+        riskResultText = `\n\n⚠️ СЛУЧАЙНОЕ СОБЫТИЕ РИСКА:\n${outcome.text}\n(Стеснение: ${outcome.baseShameDelta > 0 ? "+" : ""}${outcome.baseShameDelta}%, Раскрепощенность: ${outcome.corruptionDelta > 0 ? "+" : ""}${outcome.corruptionDelta}%)`;
+      }
+
+      // 3. Make LLM call (always calls LLM, no gating!)
+      const simulatedMessages: Message[] = [
+        {
+          id: `tease-outfit-${Date.now()}`,
+          role: "user",
+          content: `*Я намеренно и кокетливо дразню тебя, демонстрируя свой наряд и заигрывая с тобой. Оцени мою смелость и отреагируй на моё поведение! На мне надето: ${getOutfitPromptSummary(active)}*`,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        }
+      ];
+
+      const { api } = await import("../api/client");
+      const data = await api.sendChatMessage({
+        character: charObj,
+        messages: simulatedMessages,
+        sharedFacts: [],
+        isVoice: false,
+        isCall: false,
+        isLive: true,
+        attachedImage: null,
+        userProfile: {
+          ...userProfile,
+          wardrobe: {
+            ...wardrobe,
+            corruption: updatedCorruption,
+            baseShame: updatedBaseShame,
+            active
+          }
+        },
+        aiMode: aiMode || "standard",
+        storyLog: storyLog || null
+      });
+
+      const finalReply = (data.reply || "*(Персонаж ошеломлен твоим поведением и не находит слов...)*") + riskResultText;
+      setReactionText(finalReply);
+
+      // Save state updates back to parent
+      onUpdateWardrobe({
+        ...wardrobe,
+        corruption: updatedCorruption,
+        boldness: updatedCorruption,
+        baseShame: updatedBaseShame,
+        lastEvaluatedActive: active
+      });
+
+    } catch (e: any) {
+      console.error("Failed to tease character:", e);
+      setReactionText("*(Собеседник смущенно отводит взгляд, пытаясь справиться с волнением...)*");
+    } finally {
+      setIsReactionLoading(false);
+      setIsTeasing(false);
+    }
+  };
 
   // Get location details from config
   const locConfig = LOCATIONS.find(l => l.id === selectedLocation) || LOCATIONS[0];
@@ -569,6 +750,47 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   </select>
                 </div>
               </div>
+
+              {selectedCharacter !== "none" && (
+                <div className="mt-3 pt-3 border-t border-neutral-850 space-y-3">
+                  <div className="flex gap-2">
+                    <button
+                      onClick={handleShowOutfit}
+                      disabled={isReactionLoading}
+                      className="flex-1 text-xs bg-pink-600 hover:bg-pink-700 disabled:bg-pink-800/40 text-white font-bold py-2 px-2.5 rounded-lg flex items-center justify-center gap-1.5 transition-all shadow-md active:scale-[0.98] cursor-pointer"
+                    >
+                      <Sparkles className={`w-3.5 h-3.5 ${isReactionLoading && !isTeasing ? "animate-spin" : ""}`} />
+                      <span>Показать наряд</span>
+                    </button>
+                    <button
+                      onClick={handleTeaseCharacter}
+                      disabled={isReactionLoading}
+                      className="flex-1 text-xs bg-amber-600 hover:bg-amber-700 disabled:bg-amber-800/40 text-white font-bold py-2 px-2.5 rounded-lg flex items-center justify-center gap-1.5 transition-all shadow-md active:scale-[0.98] cursor-pointer"
+                    >
+                      <Heart className={`w-3.5 h-3.5 ${isReactionLoading && isTeasing ? "animate-spin" : ""}`} />
+                      <span>Дразнить</span>
+                    </button>
+                  </div>
+
+                  {(isReactionLoading || reactionText) && (
+                    <div className="bg-neutral-950 p-3 rounded-lg border border-neutral-800/60 text-xs text-neutral-300">
+                      <div className="flex items-center gap-1.5 mb-1.5">
+                        <div className="w-1.5 h-1.5 rounded-full bg-pink-500 animate-pulse" />
+                        <span className="font-semibold text-[10px] text-pink-400 uppercase tracking-wider">
+                          {isReactionLoading ? (isTeasing ? "Дразнишь персонажа..." : "Персонаж оценивает...") : `${selectedCharacter === "max" ? "Макс" : selectedCharacter === "masha" ? "Маша" : selectedCharacter === "artem" ? "Артём" : selectedCharacter === "sergey" ? "Сергей" : "дядя Толя"}:`}
+                        </span>
+                      </div>
+                      {isReactionLoading ? (
+                        <div className="flex items-center gap-2 text-neutral-500 italic">
+                          <span>{isTeasing ? "Реагирует на твоё вызывающее поведение..." : "Рассматривает твою одежду..."}</span>
+                        </div>
+                      ) : (
+                        <p className="leading-relaxed whitespace-pre-line">{reactionText}</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Calculations outputs display */}

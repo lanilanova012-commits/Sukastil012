@@ -776,6 +776,9 @@ export default function App() {
               currentLocation={currentLocation}
               gameClock={gameClock}
               setGameClock={setGameClock}
+              characters={characters}
+              aiMode={aiMode}
+              storyLog={storyLog}
             />
           )}
 
